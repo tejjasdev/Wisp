@@ -10,6 +10,8 @@ const HINTS = [
   { value: 'auto', label: 'Detect automatically' },
   { value: 'playlist', label: 'Channel playlist (M3U)' },
   { value: 'hls', label: 'HLS stream (.m3u8)' },
+  { value: 'dash', label: 'DASH stream (.mpd)' },
+  { value: 'ts', label: 'MPEG-TS stream (.ts)' },
   { value: 'video', label: 'Video file' },
   { value: 'audio', label: 'Audio stream' },
 ];

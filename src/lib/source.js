@@ -11,7 +11,7 @@ const MAX_PLAYLIST_BYTES = 30 * 1024 * 1024;
 const PLAYLIST_TIMEOUT_MS = 20000; // the whole download (big playlists on slow links)
 const RESPONSE_TIMEOUT_MS = 8000; // the server's first answer; same limit the player uses for a manifest
 
-/** 'video-file' | 'audio-file' | 'hls' | 'playlist' | 'unknown' — based on the URL alone. */
+/** 'video-file' | 'audio-file' | 'hls' | 'dash' | 'ts' | 'playlist' | 'unknown' — based on the URL alone. */
 export function guessUrlType(url) {
   let path;
   try {
@@ -23,6 +23,8 @@ export function guessUrlType(url) {
   if (AUDIO_FILE.test(path)) return 'audio-file';
   if (/\.m3u8$/i.test(path)) return 'hls'; // may still turn out to be a channel list
   if (/\.m3u$/i.test(path)) return 'playlist';
+  if (/\.mpd$/i.test(path)) return 'dash';
+  if (/\.ts$/i.test(path)) return 'ts'; // raw MPEG-TS, as IPTV servers serve it
   return 'unknown';
 }
 
@@ -62,7 +64,7 @@ const ascii = (bytes, start, length) => String.fromCharCode(...bytes.subarray(st
  * Classifies a response from its first bytes (magic numbers) and Content-Type.
  * Returns 'm3u' (text playlist — HLS or channel list, decided later),
  * 'video' | 'audio' (a file/stream the media element can play directly),
- * 'ts' (raw MPEG-TS), 'html' (a web page) or 'unknown'.
+ * 'ts' (raw MPEG-TS), 'dash' (an MPEG-DASH manifest), 'html' (a web page) or 'unknown'.
  */
 export function sniffBytes(bytes, contentType = '') {
   const type = contentType.toLowerCase().split(';')[0].trim();
@@ -75,9 +77,12 @@ export function sniffBytes(bytes, contentType = '') {
 
   const text = new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/^\uFEFF/, '').trimStart();
   if (text.startsWith('#EXTM3U') || text.startsWith('#EXTINF')) return 'm3u';
+  // An MPEG-DASH manifest is XML whose root element is <MPD>, maybe after a prolog or comments.
+  if (text.includes('<MPD')) return 'dash';
   if (/^<(!doctype html|html|head|body)/i.test(text)) return 'html';
 
   if (type.includes('mpegurl')) return 'm3u';
+  if (type.includes('dash+xml')) return 'dash';
   if (type === 'video/mp2t') return 'ts';
   if (type.startsWith('video/')) return 'video';
   if (type.startsWith('audio/')) return 'audio';
@@ -89,10 +94,10 @@ export function sniffBytes(bytes, contentType = '') {
  * Fetches the start of a URL and works out what it is, reading as little as
  * possible (endless radio/video streams are never read to the end).
  * Resolves to { type, url, text? } where type is:
- *   'playlist' (a channel list; `text` holds it), 'hls', 'video', 'audio', or 'unknown'.
+ *   'playlist' (a channel list; `text` holds it), 'hls', 'dash', 'ts' (raw MPEG-TS), 'video', 'audio', or 'unknown'.
  * Rejects with a SourceError when the URL can't be read (CORS, network, HTTP
  * error), the server doesn't answer at all ('no-response'), or it's definitely
- * not playable (web page, raw MPEG-TS, too large).
+ * not playable (web page, too large).
  */
 export async function inspectUrl(url, { signal } = {}) {
   const requestUrl = upgradeUrl(url);
@@ -139,9 +144,6 @@ export async function inspectUrl(url, { signal } = {}) {
 
     if (kind !== 'm3u') {
       stop();
-      if (kind === 'ts') {
-        throw new SourceError('ts', "This is a raw MPEG-TS stream (.ts). Browsers can't play those directly; look for an HLS (.m3u8) version of it.");
-      }
       if (kind === 'html') throw new SourceError('html', 'This link opens a web page, not a stream or a playlist.');
       return { type: kind, url: requestUrl };
     }

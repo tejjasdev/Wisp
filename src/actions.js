@@ -55,9 +55,9 @@ export function openPlaylistText(text, { url = '', name = '', reveal = true } = 
 }
 
 // The user's optional "type" hint → which playback engine to try first.
-const HINT_ENGINE = { hls: 'hls', video: 'native', audio: 'native' };
+const HINT_ENGINE = { hls: 'hls', dash: 'dash', ts: 'mpegts', video: 'native', audio: 'native' };
 
-// What each link turned out to be ('hls' | 'video' | 'audio' | 'unknown'), so
+// What each link turned out to be ('hls' | 'dash' | 'ts' | 'video' | 'audio' | 'unknown'), so
 // opening the same link again this session starts playing without re-checking.
 const detectedTypes = new Map();
 
@@ -106,8 +106,8 @@ export async function openInput(input, { name, hint = 'auto', audio = false, aut
       detected = result.type;
       detectedTypes.set(url, detected);
     } catch (err) {
-      // Definitive answers (a web page, raw MPEG-TS, too large, no answer at all) end here.
-      if (!(err instanceof SourceError) || ['ts', 'html', 'size', 'no-response'].includes(err.code)) throw err;
+      // Definitive answers (a web page, too large, no answer at all) end here.
+      if (!(err instanceof SourceError) || ['html', 'size', 'no-response'].includes(err.code)) throw err;
       // An unreadable channel list is a dead end for the player too — the form
       // offers the paste fallback. Anything else may still play: media elements
       // don't need CORS, and Safari plays HLS natively.
@@ -122,8 +122,12 @@ export async function openInput(input, { name, hint = 'auto', audio = false, aut
   // blocked (usually CORS), the browser's own player is the one likely to work.
   const prefer =
     detected === 'hls' ? 'hls'
-      : detected === 'video' || detected === 'audio' ? 'native'
-        : HINT_ENGINE[hint] ?? (unreadable ? 'native' : undefined);
+      : detected === 'dash' ? 'dash'
+        : detected === 'ts' ? 'mpegts'
+          : detected === 'video' || detected === 'audio' ? 'native'
+            // A blocked check usually means CORS, which only the browser's own player gets around;
+            // a .mpd/.ts link can't be played natively, so it keeps its own engine.
+            : HINT_ENGINE[hint] ?? (unreadable && urlType !== 'dash' && urlType !== 'ts' ? 'native' : undefined);
   playItem(streamItem(url, { name, audio: isAudio, prefer }), { auto });
   return 'stream';
 }
@@ -265,7 +269,7 @@ export async function start() {
 
   if (streamParam) {
     const audio = params.get('audio') === '1';
-    // A link that can't be played at all (dead server, web page, raw .ts) says so,
+    // A link that can't be played at all (dead server, web page) says so,
     // instead of leaving an empty player.
     openInput(streamParam, { name: params.get('name') || '', audio, auto: true }).catch((err) =>
       showToast(`Couldn't open the shared link. ${err.message}`, 6000),

@@ -100,3 +100,26 @@ describe('engineOrder / buildAttempts', () => {
     expect(attempts.map((a) => `${a.sourceIndex}:${a.engine}`).slice(0, 3)).toEqual(['0:hls', '0:native', '1:hls']);
   });
 });
+
+describe('engineOrder for DASH and MPEG-TS', () => {
+  it('picks dash for .mpd links and mpegts for .ts links, with the native player as the fallback', () => {
+    expect(engineOrder({ url: 'https://a.example/live/manifest.mpd' })).toEqual(['dash', 'native']);
+    expect(engineOrder({ url: 'https://a.example/live/user/pass/123.ts', kind: 'tv' })).toEqual(['mpegts', 'native']);
+  });
+
+  it('honours a detected or hinted engine on links with no useful extension', () => {
+    expect(engineOrder({ url: 'https://a.example/stream', prefer: 'dash' })).toEqual(['dash', 'native']);
+    expect(engineOrder({ url: 'https://a.example/stream', prefer: 'mpegts' })).toEqual(['mpegts', 'native']);
+  });
+
+  it('leaves every existing ordering untouched', () => {
+    expect(engineOrder({ url: 'https://a.example/live.m3u8' })).toEqual(['hls', 'native']);
+    expect(engineOrder({ url: 'https://a.example/clip.mp4' })).toEqual(['native', 'hls']);
+    expect(engineOrder({ url: 'https://a.example/x', kind: 'radio' })).toEqual(['native', 'hls']);
+  });
+
+  it('keeps one attempt per engine for each source', () => {
+    const attempts = buildAttempts({ url: 'https://a.example/1.mpd', alternates: [{ url: 'https://a.example/2.ts', headers: {} }] });
+    expect(attempts.map((a) => `${a.sourceIndex}:${a.engine}`)).toEqual(['0:dash', '0:native', '1:mpegts', '1:native']);
+  });
+});

@@ -159,19 +159,25 @@ const NATIVE_ERRORS = {
   4: "This stream isn't available, or its format isn't supported by your browser.",
 };
 
+const ENGINES = new Set(['hls', 'native', 'dash', 'mpegts']);
+
 /**
- * The order in which to try the two ways of playing a URL: hls.js ('hls') and
- * the browser's own media element ('native'). `item.prefer` — from content
- * sniffing or the user's type hint — goes first; the other is always tried too,
- * so a wrong guess never on its own stops something from playing.
+ * The order in which to try the ways of playing a URL: hls.js ('hls'), dash.js
+ * ('dash'), mpegts.js ('mpegts') and the browser's own media element ('native').
+ * `item.prefer` — from content sniffing or the user's type hint — goes first;
+ * the native player is always kept as a fallback (and hls.js for the native
+ * first case), so a wrong guess never on its own stops something from playing.
  */
 export function engineOrder(item, url = item.url) {
   let first = item.prefer;
-  if (first !== 'hls' && first !== 'native') {
+  if (!ENGINES.has(first)) {
     const type = guessUrlType(url);
     const audio = item.kind === 'radio' || item.audio;
-    first = item.hls || type === 'hls' || (type === 'unknown' && !audio) ? 'hls' : 'native';
+    if (!item.hls && type === 'dash') first = 'dash';
+    else if (!item.hls && type === 'ts') first = 'mpegts';
+    else first = item.hls || type === 'hls' || (type === 'unknown' && !audio) ? 'hls' : 'native';
   }
+  if (first === 'dash' || first === 'mpegts') return [first, 'native'];
   return first === 'hls' ? ['hls', 'native'] : ['native', 'hls'];
 }
 
