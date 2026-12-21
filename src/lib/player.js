@@ -37,6 +37,27 @@ export function warmHls() {
   idle(() => loadHls().catch(() => {}));
 }
 
+/**
+ * Wraps a dynamic import so it runs once and is shared, but runs again after a
+ * failure (so coming back online recovers without a reload).
+ */
+export function lazyLoader(importer) {
+  let promise;
+  return () => {
+    if (!promise) {
+      promise = importer();
+      promise.catch(() => (promise = undefined));
+    }
+    return promise;
+  };
+}
+
+// The DASH and MPEG-TS engines are large and rarely needed, so they are only
+// downloaded when a link actually calls for them (and are left out of the
+// service worker's precache; see vite.config.js).
+export const loadDash = lazyLoader(() => import('dashjs').then((module) => module.default));
+export const loadMpegts = lazyLoader(() => import('mpegts.js').then((module) => module.default));
+
 // Headers a web page is not allowed to set (Fetch spec forbidden names, plus
 // User-Agent, which browsers still refuse in practice).
 const FORBIDDEN_HEADERS = new Set([
@@ -130,6 +151,18 @@ export function levelForQuality(levels, quality) {
   return (quality === 'low' ? byBitrate[0] : byBitrate.at(-1)).index;
 }
 
+/**
+ * The DASH representation to lock to for a quality preference, or null for
+ * automatic. Like levelForQuality: audio-only representations are skipped and
+ * bitrate decides which is lowest or highest.
+ */
+export function pickRepresentation(representations, quality) {
+  const video = (representations || []).filter((representation) => representation.height > 0);
+  if (quality === 'auto' || video.length < 2) return null;
+  const sorted = [...video].sort((a, b) => a.bandwidth - b.bandwidth);
+  return quality === 'low' ? sorted[0] : sorted.at(-1);
+}
+
 const MIXED_MESSAGE =
   'This stream uses http://, which browsers block on secure (https://) pages, and the server has no https:// version.';
 
@@ -151,6 +184,38 @@ function networkMessage(code, source, mixed) {
 }
 
 const NO_RESPONSE = specific("The stream's server didn't respond. It may be offline.");
+
+const DASH_CODES = { manifestParse: [10, 32], network: [11, 25, 27], unsupported: [35] };
+
+/** Turns a dash.js 'error' event into one of our messages. */
+export function dashErrorMessage(event, source, mixed) {
+  const error = event?.error;
+  const code = error && typeof error === 'object' ? error.code : null;
+  if (error === 'manifestError' || DASH_CODES.manifestParse.includes(code)) {
+    return generic("This link isn't a DASH stream, or its format isn't supported by your browser.");
+  }
+  if (error === 'download' || DASH_CODES.network.includes(code)) {
+    const status = event?.event?.request?.status ?? error?.data?.request?.status ?? 0;
+    return networkMessage(status, source, mixed);
+  }
+  if (error === 'capability' || error === 'mediasource' || DASH_CODES.unsupported.includes(code)) {
+    return generic("The stream's data couldn't be decoded.");
+  }
+  return generic('Playback failed.');
+}
+
+/** Turns an mpegts.js error (type, detail, info) into one of our messages. `ErrorTypes`/`ErrorDetails` come from the library. */
+export function mpegtsErrorMessage(type, detail, info, { source, mixed, ErrorTypes, ErrorDetails }) {
+  if (type === ErrorTypes.NETWORK_ERROR) {
+    if (detail === ErrorDetails.NETWORK_UNRECOVERABLE_EARLY_EOF) return generic('The stream stopped sending data.');
+    return networkMessage(detail === ErrorDetails.NETWORK_STATUS_CODE_INVALID ? info?.code ?? 0 : 0, source, mixed);
+  }
+  if (type === ErrorTypes.MEDIA_ERROR) {
+    if (detail === ErrorDetails.MEDIA_MSE_ERROR) return generic("The stream's data couldn't be decoded.");
+    return generic("This link isn't an MPEG-TS stream, or its format isn't supported by your browser.");
+  }
+  return generic('Playback failed.');
+}
 
 const NATIVE_ERRORS = {
   1: 'Playback was stopped.',
@@ -189,6 +254,21 @@ export function buildAttempts(item) {
   );
 }
 
+const safeCall = (fn) => {
+  try {
+    return fn();
+  } catch {
+    return null;
+  }
+};
+
+// mpegts.js wants to be unloaded and detached before it is destroyed.
+function destroyMpegts(instance) {
+  safeCall(() => instance.unload());
+  safeCall(() => instance.detachMediaElement());
+  safeCall(() => instance.destroy());
+}
+
 function bufferAhead(media) {
   const t = media.currentTime;
   for (let i = 0; i < media.buffered.length; i++) {
@@ -218,6 +298,8 @@ export function startPlayback(
   let attempt = null;
   let hls = null;
   let Hls = null;
+  let dash = null;
+  let mpegts = null;
   let destroyed = false;
   let started = false;
   let failed = false;
@@ -286,6 +368,8 @@ export function startPlayback(
       else next(generic("The stream didn't start in time. It may be offline or too slow right now."));
     }, ATTEMPT_TIMEOUT_MS);
     if (attempt.engine === 'hls') playWithHls(attempt);
+    else if (attempt.engine === 'dash') playWithDash(attempt);
+    else if (attempt.engine === 'mpegts') playWithMpegts(attempt);
     else playNative(attempt);
   };
 
@@ -293,6 +377,14 @@ export function startPlayback(
     if (hls) {
       hls.destroy();
       hls = null;
+    }
+    if (dash) {
+      dash.destroy();
+      dash = null;
+    }
+    if (mpegts) {
+      destroyMpegts(mpegts);
+      mpegts = null;
     }
     appliedLevel = -1;
     if (media.getAttribute('src')) {
@@ -337,7 +429,7 @@ export function startPlayback(
     },
     error: () => {
       // hls.js reports its own errors; ignore stale events from a previous attempt.
-      if (!attempt || hls || failed) return;
+      if (!attempt || hls || dash || mpegts || failed) return;
       if (!media.currentSrc || media.currentSrc !== attempt.url) return;
       next(attempt.mixed ? specific(MIXED_MESSAGE) : generic(NATIVE_ERRORS[media.error?.code] || NATIVE_ERRORS[4]));
     },
@@ -362,6 +454,10 @@ export function startPlayback(
   // fragment); saving bandwidth uses loadLevel, which never throws away what
   // is already buffered.
   function applyLevel() {
+    if (dash) {
+      applyDashLevel();
+      return;
+    }
     if (!hls?.levels?.length) return;
     if (lowPower || background) {
       const low = lowestLevel();
@@ -448,6 +544,123 @@ export function startPlayback(
     attemptPlay();
   }
 
+  /** An engine failed mid-stream: restart it a couple of times, then move on to the next attempt. */
+  function recoverOrNext(restart, message) {
+    if (started && recoveries < MAX_RECOVERIES) {
+      recoveries++;
+      restart();
+      return;
+    }
+    next(message);
+  }
+
+  function dashRepresentations() {
+    try {
+      return dash?.getRepresentationsByType('video') || [];
+    } catch {
+      return []; // not initialised yet
+    }
+  }
+
+  // Same idea as applyLevel for hls.js: a locked quality turns adaptive
+  // switching off, 'auto' turns it back on. Switching is smooth (no flush).
+  function applyDashLevel() {
+    const representations = dashRepresentations();
+    const target = pickRepresentation(representations, lowPower || background ? 'low' : currentQuality);
+    const wanted = target ? representations.indexOf(target) : -1;
+    if (wanted === appliedLevel) return;
+    appliedLevel = wanted;
+    dash.updateSettings({ streaming: { abr: { autoSwitchBitrate: { video: !target } } } });
+    if (target) dash.setRepresentationForTypeById('video', target.id, false);
+  }
+
+  async function playWithDash(current) {
+    let dashjs;
+    try {
+      dashjs = await loadDash();
+    } catch {
+      next(generic("Couldn't load the video player. Check your internet connection."));
+      return;
+    }
+    if (destroyed || failed || attempt !== current) return;
+    if (typeof dashjs.supportsMediaSource === 'function' && !dashjs.supportsMediaSource()) {
+      next(generic("This browser can't play DASH streams. Try a recent Chrome, Firefox, Edge or Safari."));
+      return;
+    }
+
+    const instance = dashjs.MediaPlayer().create();
+    dash = instance;
+    instance.on('error', (event) => {
+      if (dash !== instance) return;
+      const message = dashErrorMessage(event, current.source, current.mixed);
+      const networkFailure = event?.error === 'download' || DASH_CODES.network.includes(event?.error?.code);
+      if (networkFailure) recoverOrNext(() => instance.attachSource(current.url), message);
+      else next(message);
+    });
+    instance.on('streamInitialized', () => {
+      if (dash !== instance) return;
+      onLevels(dashRepresentations().map((r) => ({ height: r.height, bitrate: r.bandwidth })));
+      applyLevel();
+    });
+    instance.on('qualityChangeRendered', (event) => {
+      if (dash !== instance || event.mediaType !== 'video') return;
+      const representation = instance.getCurrentRepresentationForType('video');
+      if (representation) onLevel({ height: representation.height, bitrate: representation.bandwidth });
+    });
+    // We start playback ourselves (attemptPlay) so autoplay blocking is handled like every other engine.
+    instance.initialize(media, current.url, false);
+    attemptPlay();
+  }
+
+  async function playWithMpegts(current) {
+    let lib;
+    try {
+      lib = await loadMpegts();
+    } catch {
+      next(generic("Couldn't load the video player. Check your internet connection."));
+      return;
+    }
+    if (destroyed || failed || attempt !== current) return;
+    if (!lib.isSupported()) {
+      next(generic("This browser can't play MPEG-TS streams. Try a recent Chrome, Firefox, Edge or Safari."));
+      return;
+    }
+
+    const { allowed } = splitHeaders(current.source.headers);
+    const config = {
+      // Streams run for hours: keep only a short back buffer, and chase the live edge.
+      autoCleanupSourceBuffer: true,
+      autoCleanupMaxBackwardDuration: 30,
+      autoCleanupMinBackwardDuration: 15,
+      liveBufferLatencyChasing: true,
+    };
+    if (Object.keys(allowed).length) config.headers = allowed;
+    const instance = lib.createPlayer({ type: 'mpegts', isLive: true, url: current.url, cors: true, withCredentials: false }, config);
+    mpegts = instance;
+    instance.on(lib.Events.ERROR, (type, detail, info) => {
+      if (mpegts !== instance) return;
+      const message = mpegtsErrorMessage(type, detail, info, {
+        source: current.source, mixed: current.mixed, ErrorTypes: lib.ErrorTypes, ErrorDetails: lib.ErrorDetails,
+      });
+      if (detail === lib.ErrorDetails.NETWORK_TIMEOUT && !current.mixed && !started) {
+        giveUpOnSource(NO_RESPONSE);
+        return;
+      }
+      if (type === lib.ErrorTypes.NETWORK_ERROR) {
+        recoverOrNext(() => {
+          instance.unload();
+          instance.load();
+          attemptPlay();
+        }, message);
+        return;
+      }
+      next(message);
+    });
+    instance.attachMediaElement(media);
+    instance.load();
+    attemptPlay();
+  }
+
   report('loading');
   onLevels([]);
   chainTimer = setTimeout(() => {
@@ -488,23 +701,30 @@ export function startPlayback(
       if (hls) {
         if (on) hls.stopLoad();
         else hls.startLoad();
+      } else if (mpegts) {
+        if (on) mpegts.unload();
+        else {
+          mpegts.load();
+          attemptPlay();
+        }
       } else if (on) media.pause();
       else attemptPlay();
     },
     getStats() {
       const level = hls && hls.currentLevel >= 0 ? hls.levels[hls.currentLevel] : null;
       const quality = media.getVideoPlaybackQuality?.();
+      const dashStats = (dash && safeCall(() => dash.getCurrentRepresentationForType('video'))) || {};
       return {
-        engine: hls ? 'hls.js' : media.currentSrc ? (attempt?.engine === 'hls' ? 'Native HLS' : 'Native') : '—',
+        engine: hls ? 'hls.js' : dash ? 'dash.js' : mpegts ? 'mpegts.js' : media.currentSrc ? (attempt?.engine === 'hls' ? 'Native HLS' : 'Native') : '—',
         backup: attempt?.sourceIndex > 0 ? attempt.sourceIndex : 0,
         width: media.videoWidth || level?.width || 0,
-        height: media.videoHeight || level?.height || 0,
-        levelBitrate: level?.bitrate || 0,
+        height: media.videoHeight || level?.height || dashStats.height || 0,
+        levelBitrate: level?.bitrate || dashStats.bandwidth || 0,
         fragBitrate: hls ? measured.fragBitrate : 0,
         throughput: hls ? measured.throughput : 0,
         estimate: hls ? hls.bandwidthEstimate : 0,
         levelIndex: hls ? hls.currentLevel : -1,
-        levelCount: hls ? hls.levels.length : 0,
+        levelCount: hls ? hls.levels.length : dash ? dashRepresentations().length : 0,
         auto: hls ? hls.autoLevelEnabled : false,
         latency: hls && isLive() && Number.isFinite(hls.latency) && hls.latency > 0 ? hls.latency : 0,
         buffer: bufferAhead(media),
@@ -521,6 +741,10 @@ export function startPlayback(
       for (const [event, handler] of Object.entries(listeners)) media.removeEventListener(event, handler);
       if (hls) hls.destroy();
       hls = null;
+      if (dash) dash.destroy();
+      dash = null;
+      if (mpegts) destroyMpegts(mpegts);
+      mpegts = null;
       // Actually stop the download (important for endless radio streams).
       media.pause();
       media.removeAttribute('src');

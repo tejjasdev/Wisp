@@ -123,3 +123,98 @@ describe('engineOrder for DASH and MPEG-TS', () => {
     expect(attempts.map((a) => `${a.sourceIndex}:${a.engine}`)).toEqual(['0:dash', '0:native', '1:mpegts', '1:native']);
   });
 });
+
+import { lazyLoader, pickRepresentation } from './player.js';
+
+describe('lazyLoader (how dash.js and mpegts.js are fetched)', () => {
+  it('imports once and shares the result', async () => {
+    const importer = vi.fn(async () => 'engine');
+    const load = lazyLoader(importer);
+    await expect(Promise.all([load(), load()])).resolves.toEqual(['engine', 'engine']);
+    await load();
+    expect(importer).toHaveBeenCalledTimes(1);
+  });
+
+  it('tries again after a failed import, so going back online recovers', async () => {
+    const importer = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('engine');
+    const load = lazyLoader(importer);
+    await expect(load()).rejects.toThrow('offline');
+    await expect(load()).resolves.toBe('engine');
+    expect(importer).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('pickRepresentation (DASH quality lock)', () => {
+  const reps = [
+    { id: 'a', index: 0, height: 0, bandwidth: 64_000 }, // audio-only
+    { id: 'v360', index: 1, height: 360, bandwidth: 800_000 },
+    { id: 'v1080', index: 2, height: 1080, bandwidth: 5_000_000 },
+    { id: 'v720', index: 3, height: 720, bandwidth: 2_500_000 },
+  ];
+
+  it('returns null (automatic) for auto, single-representation or empty lists', () => {
+    expect(pickRepresentation(reps, 'auto')).toBe(null);
+    expect(pickRepresentation([reps[1]], 'low')).toBe(null);
+    expect(pickRepresentation([], 'high')).toBe(null);
+    expect(pickRepresentation(undefined, 'high')).toBe(null);
+  });
+
+  it('locks to the lowest/highest video representation, skipping audio-only ones', () => {
+    expect(pickRepresentation(reps, 'low').id).toBe('v360');
+    expect(pickRepresentation(reps, 'high').id).toBe('v1080');
+  });
+});
+
+import { dashErrorMessage, mpegtsErrorMessage } from './player.js';
+
+describe('dashErrorMessage', () => {
+  const source = { url: 'https://a.example/x.mpd', headers: {} };
+
+  it('explains a manifest that is not DASH', () => {
+    for (const event of [{ error: { code: 10 } }, { error: { code: 32 } }, { error: 'manifestError' }]) {
+      expect(dashErrorMessage(event, source, false).text).toMatch(/isn't a DASH stream/);
+    }
+  });
+
+  it('reports network failures with the HTTP status when there is one', () => {
+    const event = { error: 'download', event: { request: { status: 404 } } };
+    expect(dashErrorMessage(event, source, false).text).toMatch(/404/);
+    expect(dashErrorMessage({ error: { code: 11 } }, source, false).text).toMatch(/Couldn't connect/);
+  });
+
+  it('explains undecodable media, mixed content, and anything else', () => {
+    expect(dashErrorMessage({ error: { code: 35 } }, source, false).text).toMatch(/couldn't be decoded/);
+    expect(dashErrorMessage({ error: 'capability' }, source, false).text).toMatch(/couldn't be decoded/);
+    expect(dashErrorMessage({ error: 'download' }, source, true).text).toMatch(/http:\/\//);
+    expect(dashErrorMessage({}, source, false).text).toBe('Playback failed.');
+  });
+});
+
+describe('mpegtsErrorMessage', () => {
+  const ctx = {
+    source: { url: 'https://a.example/1.ts', headers: {} },
+    mixed: false,
+    ErrorTypes: { NETWORK_ERROR: 'NetworkError', MEDIA_ERROR: 'MediaError', OTHER_ERROR: 'OtherError' },
+    ErrorDetails: {
+      NETWORK_EXCEPTION: 'Exception', NETWORK_STATUS_CODE_INVALID: 'HttpStatusCodeInvalid', NETWORK_TIMEOUT: 'ConnectingTimeout',
+      NETWORK_UNRECOVERABLE_EARLY_EOF: 'UnrecoverableEarlyEof', MEDIA_MSE_ERROR: 'MediaMSEError',
+      MEDIA_FORMAT_ERROR: 'FormatError', MEDIA_FORMAT_UNSUPPORTED: 'FormatUnsupported', MEDIA_CODEC_UNSUPPORTED: 'CodecUnsupported',
+    },
+  };
+
+  it('uses the HTTP status for refused or missing streams', () => {
+    expect(mpegtsErrorMessage('NetworkError', 'HttpStatusCodeInvalid', { code: 403 }, ctx).text).toMatch(/refused access \(403\)/);
+    expect(mpegtsErrorMessage('NetworkError', 'HttpStatusCodeInvalid', { code: 404 }, ctx).text).toMatch(/wasn't found/);
+  });
+
+  it('says the stream stopped, or that it could not connect (CORS) for other network errors', () => {
+    expect(mpegtsErrorMessage('NetworkError', 'UnrecoverableEarlyEof', {}, ctx).text).toMatch(/stopped sending data/);
+    expect(mpegtsErrorMessage('NetworkError', 'Exception', {}, ctx).text).toMatch(/CORS/);
+  });
+
+  it('explains non-TS data and undecodable media, and falls back to a generic line', () => {
+    expect(mpegtsErrorMessage('MediaError', 'FormatUnsupported', {}, ctx).text).toMatch(/isn't an MPEG-TS stream/);
+    expect(mpegtsErrorMessage('MediaError', 'MediaMSEError', {}, ctx).text).toMatch(/couldn't be decoded/);
+    expect(mpegtsErrorMessage('OtherError', 'x', {}, ctx).text).toBe('Playback failed.');
+  });
+});
