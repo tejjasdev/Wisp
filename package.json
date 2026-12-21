@@ -12,13 +12,16 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:size": "node scripts/check-size.mjs"
   },
   "dependencies": {
     "@fontsource-variable/atkinson-hyperlegible-next": "^5.3.0",
     "@fontsource/saira-condensed": "^5.3.0",
     "@preact/signals": "^2.11.2",
+    "dashjs": "^5.3.0",
     "hls.js": "^1.7.3",
+    "mpegts.js": "^1.8.2",
     "preact": "^10.29.8"
   },
   "devDependencies": {

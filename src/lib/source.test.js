@@ -119,3 +119,43 @@ describe('inspectUrl', () => {
     expect(cancel).toHaveBeenCalled();
   });
 });
+
+describe('DASH and MPEG-TS detection', () => {
+  const text = (value) => new TextEncoder().encode(value);
+
+  it('guesses dash for .mpd and ts for .ts, ignoring query strings', () => {
+    expect(guessUrlType('https://a.example/stream/manifest.mpd?token=1')).toBe('dash');
+    expect(guessUrlType('https://a.example/live/user/pass/123.ts')).toBe('ts');
+    expect(guessUrlType('https://a.example/live/master.m3u8')).toBe('hls'); // unchanged
+  });
+
+  it('sniffs a DASH manifest from its content or content type', () => {
+    expect(sniffBytes(text('<?xml version="1.0"?>\n<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" type="static">'))).toBe('dash');
+    expect(sniffBytes(text('\uFEFF<?xml version="1.0"?><!-- c --><MPD>'))).toBe('dash');
+    expect(sniffBytes(text('????'), 'application/dash+xml')).toBe('dash');
+    expect(sniffBytes(text('<?xml version="1.0"?><tv></tv>'))).toBe('unknown'); // an XMLTV guide is not a stream
+  });
+
+  it('inspectUrl now reports raw MPEG-TS and DASH instead of rejecting them', async () => {
+    const answer = (body, contentType) =>
+      vi.stubGlobal('fetch', vi.fn(async () => ({
+        ok: true,
+        headers: new Headers({ 'content-type': contentType }),
+        body: { getReader: () => ({ read: vi.fn().mockResolvedValueOnce({ done: false, value: body }).mockResolvedValue({ done: true }), cancel: vi.fn(() => Promise.resolve()) }) },
+      })));
+    const ts = new Uint8Array(1024);
+    ts[0] = 0x47;
+    ts[188] = 0x47;
+    answer(ts, 'video/mp2t');
+    await expect(inspectUrl('https://a.example/live/1.ts')).resolves.toMatchObject({ type: 'ts' });
+    answer(text('<MPD type="dynamic">'.padEnd(1100, ' ')), 'application/dash+xml');
+    await expect(inspectUrl('https://a.example/manifest.mpd')).resolves.toMatchObject({ type: 'dash' });
+  });
+});
+
+describe('DASH detection and web pages', () => {
+  it('a web page that merely mentions <MPD> is still a web page', () => {
+    const page = new TextEncoder().encode('<!DOCTYPE html><html><body>An <MPD> manifest describes a stream.</body></html>');
+    expect(sniffBytes(page)).toBe('html');
+  });
+});

@@ -30,11 +30,19 @@ export default defineConfig({
         // The Latin font files are precached (~52 KB) so text looks right offline
         // from the first visit; other scripts' subsets are cached when first used.
         globPatterns: ['**/*.{js,css,html,svg,png,webmanifest}', '**/*-latin-{wght,700}-normal-*.woff2'],
+        // dash.js and mpegts.js are big and only some links need them, so they are
+        // not precached; the runtime rule below keeps them after their first use.
+        globIgnores: ['**/dash*.js', '**/mpegts*.js'],
         navigateFallback: 'index.html',
         cleanupOutdatedCaches: true,
         // Fonts are cached the first time a page uses them (only the scripts it
         // needs), instead of precaching every subset up front.
         runtimeCaching: [
+          {
+            urlPattern: ({ sameOrigin, url }) => sameOrigin && /\/assets\/(dash|mpegts)[^/]*\.js$/.test(url.pathname),
+            handler: 'CacheFirst',
+            options: { cacheName: 'engines', expiration: { maxEntries: 4 } },
+          },
           {
             urlPattern: ({ sameOrigin, url }) => sameOrigin && url.pathname.endsWith('.woff2'),
             handler: 'CacheFirst',

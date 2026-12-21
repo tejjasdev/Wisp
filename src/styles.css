@@ -897,6 +897,79 @@ kbd {
   font-size: 0.84rem;
 }
 
+/* ---------- Audio / subtitle menu ---------- */
+
+.menu-wrap {
+  position: relative;
+  display: flex;
+}
+
+.track-menu {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 3;
+  min-width: 190px;
+  max-width: min(280px, 86vw);
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--r);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.track-heading {
+  margin: 6px 8px 2px;
+  color: var(--muted);
+  font-size: 0.74rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.track-item {
+  display: block;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-size: 0.9rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.track-item:hover,
+.track-item:focus-visible {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.track-item[aria-checked='true'] {
+  color: #fff;
+  font-weight: 600;
+}
+
+.track-item[aria-checked='true']::before {
+  content: '\2713\00a0';
+}
+
+.track-add {
+  margin-top: 4px;
+  border-top: 1px solid var(--rule);
+  border-radius: 0 0 var(--r-sm) var(--r-sm);
+  color: var(--muted);
+}
+
+/* An open menu keeps the controls on screen even when the pointer is still. */
+.monitor.is-idle .controls:has(.track-menu) {
+  opacity: 1;
+  pointer-events: auto;
+}
+
 /* A small picture (phones, multiview) keeps the seek bar usable by dropping
    the times and tightening the buttons. */
 @container (max-width: 520px) {
