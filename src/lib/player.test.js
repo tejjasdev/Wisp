@@ -218,3 +218,17 @@ describe('mpegtsErrorMessage', () => {
     expect(mpegtsErrorMessage('OtherError', 'x', {}, ctx).text).toBe('Playback failed.');
   });
 });
+
+import { isFatalDashError } from './player.js';
+
+describe('isFatalDashError', () => {
+  it('does not treat a broken subtitle track as a reason to stop playing', () => {
+    expect(isFatalDashError({ error: 'cc', event: { message: 'bad cue' } })).toBe(false);
+  });
+
+  it('treats every other dash.js error as fatal', () => {
+    expect(isFatalDashError({ error: 'download' })).toBe(true);
+    expect(isFatalDashError({ error: { code: 10 } })).toBe(true);
+    expect(isFatalDashError({})).toBe(true);
+  });
+});

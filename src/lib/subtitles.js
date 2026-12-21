@@ -41,6 +41,22 @@ export function srtToVtt(text) {
   return `WEBVTT\n\n${cues.join('\n')}`;
 }
 
+/**
+ * Decodes a subtitle file's bytes. Files.text() assumes UTF-8, but subtitle
+ * files in the wild are often UTF-16 (with a byte-order mark) or an old
+ * single-byte encoding, which would show as garbage.
+ */
+export function decodeSubtitleBytes(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder('utf-16le').decode(bytes.subarray(2));
+  if (bytes[0] === 0xfe && bytes[1] === 0xff) return new TextDecoder('utf-16be').decode(bytes.subarray(2));
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder('windows-1252').decode(bytes);
+  }
+}
+
 export const looksLikeVtt = (text) => /^\uFEFF?WEBVTT(?:[ \t\n\r]|$)/.test(text);
 
 /**

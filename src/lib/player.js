@@ -7,7 +7,7 @@
 
 import { networkHints } from './network.js';
 import { guessUrlType, isMixedContent, upgradeUrl } from './source.js';
-import { subtitleFromText } from './subtitles.js';
+import { decodeSubtitleBytes, subtitleFromText } from './subtitles.js';
 import { addSubtitleTrack, listTracks, selectAudio, selectText } from './tracks.js';
 // The ESM build of hls.js (what bundlers pick) doesn't inline its transmuxer
 // worker: without `workerPath`, transmuxing silently runs on the main thread.
@@ -58,8 +58,8 @@ export function lazyLoader(importer) {
 // The DASH and MPEG-TS engines are large and rarely needed, so they are only
 // downloaded when a link actually calls for them (and are left out of the
 // service worker's precache; see vite.config.js).
-export const loadDash = lazyLoader(() => import('dashjs').then((module) => module.default));
-export const loadMpegts = lazyLoader(() => import('mpegts.js').then((module) => module.default));
+export const loadDash = lazyLoader(() => import('dashjs').then((module) => module.default ?? module));
+export const loadMpegts = lazyLoader(() => import('mpegts.js').then((module) => module.default ?? module));
 
 // Headers a web page is not allowed to set (Fetch spec forbidden names, plus
 // User-Agent, which browsers still refuse in practice).
@@ -189,6 +189,9 @@ function networkMessage(code, source, mixed) {
 const NO_RESPONSE = specific("The stream's server didn't respond. It may be offline.");
 
 const DASH_CODES = { manifestParse: [10, 32], network: [11, 25, 27], unsupported: [35] };
+
+// dash.js reports problems that don't stop playback (a broken subtitle track) through the same 'error' event.
+export const isFatalDashError = (event) => event?.error !== 'cc';
 
 /** Turns a dash.js 'error' event into one of our messages. */
 export function dashErrorMessage(event, source, mixed) {
@@ -372,8 +375,8 @@ export function startPlayback(
       else next(generic("The stream didn't start in time. It may be offline or too slow right now."));
     }, ATTEMPT_TIMEOUT_MS);
     if (attempt.engine === 'hls') playWithHls(attempt);
-    else if (attempt.engine === 'dash') playWithDash(attempt);
-    else if (attempt.engine === 'mpegts') playWithMpegts(attempt);
+    else if (attempt.engine === 'dash') guarded(playWithDash, attempt);
+    else if (attempt.engine === 'mpegts') guarded(playWithMpegts, attempt);
     else playNative(attempt);
   };
 
@@ -548,6 +551,13 @@ export function startPlayback(
     attemptPlay();
   }
 
+  /** Starts an engine; if it throws (a library doing something unexpected), move on instead of waiting out the timers. */
+  function guarded(start, current) {
+    start(current).catch(() => {
+      if (!destroyed && !failed && attempt === current) next(generic('Playback failed.'));
+    });
+  }
+
   /** An engine failed mid-stream: restart it a couple of times, then move on to the next attempt. */
   function recoverOrNext(restart, message) {
     if (started && recoveries < MAX_RECOVERIES) {
@@ -613,7 +623,7 @@ export function startPlayback(
     const instance = dashjs.MediaPlayer().create();
     dash = instance;
     instance.on('error', (event) => {
-      if (dash !== instance) return;
+      if (dash !== instance || !isFatalDashError(event)) return;
       const message = dashErrorMessage(event, current.source, current.mixed);
       const networkFailure = event?.error === 'download' || DASH_CODES.network.includes(event?.error?.code);
       if (networkFailure) recoverOrNext(() => instance.attachSource(current.url), message);
@@ -746,7 +756,7 @@ export function startPlayback(
     /** Shows a .srt or .vtt file the user picked. Rejects with a readable message if it can't be used. */
     async addSubtitle(file) {
       if (file.size > MAX_SUBTITLE_BYTES) throw new Error('This subtitle file is too large (over 2 MB).');
-      const { vtt, label } = subtitleFromText(await file.text(), file.name);
+      const { vtt, label } = subtitleFromText(decodeSubtitleBytes(await file.arrayBuffer()), file.name);
       const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
       addedTracks.push(addSubtitleTrack(media, { url, label }));
       return label;

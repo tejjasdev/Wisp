@@ -62,3 +62,25 @@ describe('subtitleFromText', () => {
     expect(() => subtitleFromText('just some text', 'x.srt')).toThrow('No subtitles found in this file.');
   });
 });
+
+import { decodeSubtitleBytes } from './subtitles.js';
+
+describe('decodeSubtitleBytes', () => {
+  const text = 'Hi नमस्ते café';
+
+  it('reads UTF-8, with or without a byte-order mark', () => {
+    expect(decodeSubtitleBytes(new TextEncoder().encode(text))).toBe(text);
+    expect(decodeSubtitleBytes(Uint8Array.from([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(text)]))).toBe(text);
+  });
+
+  it('reads UTF-16 little- and big-endian files that start with a byte-order mark', () => {
+    const le = Buffer.from(text, 'utf16le');
+    expect(decodeSubtitleBytes(Uint8Array.from([0xff, 0xfe, ...le]))).toBe(text);
+    const be = Buffer.from(le).swap16();
+    expect(decodeSubtitleBytes(Uint8Array.from([0xfe, 0xff, ...be]))).toBe(text);
+  });
+
+  it('falls back to Windows-1252 for old files that are not valid UTF-8', () => {
+    expect(decodeSubtitleBytes(Uint8Array.from([0x63, 0x61, 0x66, 0xe9]))).toBe('café');
+  });
+});
