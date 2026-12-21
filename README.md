@@ -20,7 +20,9 @@ You're responsible for making sure you have the right to watch or listen to the 
 ## Features
 
 - **TV:** open an M3U/M3U8 playlist by link, by pasting its text, or from a file. Channels are grouped by category, numbered, searchable, and scroll smoothly even with 10,000+ entries.
-- **Direct links:** HLS streams (`.m3u8`) and video/audio files (`.mp4`, `.webm`, `.mp3`, …) play straight away.
+- **Direct links:** HLS streams (`.m3u8`), MPEG-DASH (`.mpd`), raw MPEG-TS streams (`.ts`, as many IPTV servers send them) and video/audio files (`.mp4`, `.webm`, `.mp3`, …) play straight away.
+- **Audio and subtitles:** a menu lists the stream's alternate audio tracks and subtitles. You can also add your own `.srt` or `.vtt` file, which is converted in your browser and never uploaded.
+- **Casting:** a cast button appears where the browser supports the Remote Playback API (Chromium) or AirPlay (Safari). Streams played through Media Source Extensions (hls.js, dash.js and mpegts.js all use it) have no plain URL to hand to a cast device, so the browser may say it can't cast them; casting the whole tab still works.
 - **Smart detection:** one box takes a link or pasted playlist text. Wisp peeks at the first bytes of a link to see what it really is. The optional *Type* menu is only a hint: if it's wrong, Wisp tries the other ways of playing the link before giving up.
 - **Radio:** search more than 40,000 stations by name, country or genre.
 - **Programme guide (optional):** add an XMLTV guide (link, pasted XML, or a `.xml`/`.xml.gz` file) to see what's on now and next. If the playlist names a guide (`x-tvg-url`), Wisp offers it. Guides are parsed in a background worker and cached for 12 hours.
@@ -81,7 +83,7 @@ Wisp runs entirely in the browser with no proxy server. That keeps it free to ho
 - **CORS:** a stream's server has to allow playback from other websites. Many IPTV servers don't. If a *playlist* link is blocked, open it in a new tab, copy its text and paste it into the box, or download it and use **Choose file**. The channels inside often play fine.
 - **Mixed content:** secure (`https://`) pages can't load `http://` streams. Wisp automatically tries the `https://` version first, and explains the problem if there isn't one.
 - **Custom headers:** some playlists ask for a specific `User-Agent` or `Referer` (`#EXTVLCOPT:http-user-agent=…`). Browsers don't let websites set those headers, so such channels only work in native players. Wisp does send any other custom headers a playlist specifies. It also never sends a `Referer` of its own, because many CDNs block foreign referrers but allow none.
-- **Formats:** raw MPEG-TS (`.ts`) channels, MPEG-DASH (`.mpd`) and DRM-protected streams aren't supported.
+- **Formats:** DRM-protected (encrypted) streams aren't supported. Raw MPEG-TS links are treated as live streams, so they can't be sought. Custom headers a playlist asks for are sent for HLS and MPEG-TS, but not for DASH.
 - **Geo-blocking and dead links:** Wisp says so quickly instead of spinning forever. It tries each way of playing a link (and any backup sources) in turn, and shows a clear message with **Try again** within 30 seconds at most. A server that doesn't answer at all is given up on after 8 seconds.
 - **Programme guides** are subject to the same CORS rule. If a guide link is blocked, download the file and choose it, or paste its XML.
 
@@ -94,8 +96,11 @@ npm install
 npm run dev       # dev server at http://localhost:5173
 npm test          # unit tests (Vitest)
 npm run build     # production build in dist/
+npm run check:size # after a build: shell size budget, engines not precached
 npm run preview   # serve the production build locally
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout and how to add a playback engine.
 
 ### Deploying
 
@@ -105,19 +110,21 @@ npm run preview   # serve the production build locally
 
 ```
 input (link, pasted text, file, ?stream=)
-  └─ lib/source.js        what is it? peeks at the first bytes: channel list, HLS, video, audio
+  └─ lib/source.js        what is it? peeks at the first bytes: channel list, HLS, DASH, MPEG-TS, video, audio
        ├─ lib/m3u.js      parse and sanitize the playlist → channels, groups, guide link
        └─ state.js        signals: playlist, current item, status, favorites, multiview …
             └─ playback.js (usePlayback hook) → lib/player.js
                  tries each source × engine in turn:
                  ├─ hls.js (fetched once a playlist is open; transmuxes in a worker)
+                 ├─ dash.js (.mpd links; fetched only when one is played)
+                 ├─ mpegts.js (raw .ts streams; fetched only when one is played)
                  ├─ native HLS (older iOS Safari)
                  └─ native <video>/<audio> (files and most radio streams)
 lib/epg.worker.js         streams, un-gzips and scans XMLTV guides off the main thread
 ```
 
 - **Stack:** [Preact](https://preactjs.com) with [signals](https://preactjs.com/guide/v10/signals/), [hls.js](https://github.com/video-dev/hls.js) and [Vite](https://vitejs.dev). No CSS framework.
-- **Fast first paint:** the app shell is about 33 KB of gzipped JavaScript. hls.js (about 180 KB) is never part of it: it's fetched while the browser is idle once a playlist is open, or alongside the link check when you paste a stream, so it's usually ready before the first channel starts. Its transmuxer runs in a Web Worker (one shared by every multiview screen), keeping the page responsive. Stats, multiview, the command palette, the guide and settings are separate chunks of 1–3 KB each, loaded when first used; the palette is fetched while the browser is idle. The service worker caches all of it, so later visits start instantly.
+- **Fast first paint:** the app shell is about 36 KB of gzipped JavaScript. hls.js (about 180 KB) is never part of it: it's fetched while the browser is idle once a playlist is open, or alongside the link check when you paste a stream, so it's usually ready before the first channel starts. Its transmuxer runs in a Web Worker (one shared by every multiview screen), keeping the page responsive. Stats, multiview, the command palette, the guide and settings are separate chunks of 1–3 KB each, loaded when first used; the palette is fetched while the browser is idle. dash.js (about 240 KB) and mpegts.js (about 60 KB) are loaded only when a link needs them, and the service worker keeps them after their first use instead of precaching them. The service worker caches the rest of the app, so later visits start instantly. `npm run check:size` guards both the shell size and this.
 - **Quick to start:** a pasted link's first bytes are checked to see what it is, while hls.js loads in parallel. The answer is remembered for the session, so opening it again skips the check. Channels from a playlist aren't checked at all; they start straight away. If the check is blocked by CORS, the browser's own player goes first, since hls.js would be blocked too.
 - **Built for poor connections:**
   - Small forward buffer (20 s) and back buffer (30 s), so long live sessions don't keep growing in memory.
@@ -128,7 +135,7 @@ lib/epg.worker.js         streams, un-gzips and scans XMLTV guides off the main 
   - Muted multiview screens and hidden tabs only ever download the lowest quality.
 - **Large playlists and guides:** the list is virtualized, so only visible rows exist in the page. Logos load lazily, and broken ones are remembered. XMLTV guides of tens of megabytes are parsed in a worker (about 2 seconds for 47 MB) without blocking the page.
 - **Untrusted data:** everything from playlists, guides, the radio directory and imported settings files is treated as hostile. Text is stripped of control characters and rendered as text, never as HTML. Only `http(s)` links are accepted. A strict Content Security Policy is set on deploy.
-- **Graceful failure:** errors say what went wrong (offline, CORS, 403/404, unsupported format, raw MPEG-TS, a web page instead of a stream, http-on-https) and offer **Try again** or **Next channel**.
+- **Graceful failure:** errors say what went wrong (offline, CORS, 403/404, unsupported format, a web page instead of a stream, http-on-https) and offer **Try again** or **Next channel**.
 
 ### Design
 
@@ -136,9 +143,8 @@ Wisp looks like a TV set's own on-screen display. The monitor is the one bold el
 
 ### Not included
 
-- **MPEG-DASH (`.mpd`)** would need a second engine; it would slot in next to hls.js in `lib/player.js`'s try-chain.
-- **Raw MPEG-TS** channels would need [mpegts.js](https://github.com/xqq/mpegts.js).
-- **Casting (Chromecast/AirPlay)** and **audio/subtitle track menus** are also left out.
+- **DRM** (Widevine, FairPlay, PlayReady): encrypted streams don't play.
+- **Torrent and magnet links:** browsers can't speak BitTorrent, and Wisp has no server to do it for them.
 - There is no built-in channel directory, by design.
 
 ## License
