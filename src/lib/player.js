@@ -386,7 +386,7 @@ export function startPlayback(
       hls = null;
     }
     if (dash) {
-      dash.destroy();
+      safeCall(() => dash.destroy()); // a throwing destroy must not leave the chain stuck
       dash = null;
     }
     if (mpegts) {
@@ -629,6 +629,12 @@ export function startPlayback(
       if (networkFailure) recoverOrNext(() => instance.attachSource(current.url), message);
       else next(message);
     });
+    // The media element itself failed (for example a codec this browser can't decode).
+    instance.on('playbackError', (event) => {
+      if (dash !== instance) return;
+      const message = generic(NATIVE_ERRORS[event?.error?.code] || NATIVE_ERRORS[4]);
+      recoverOrNext(() => instance.attachSource(current.url), message);
+    });
     instance.on('streamInitialized', () => {
       if (dash !== instance) return;
       onLevels(dashRepresentations().map((r) => ({ height: r.height, bitrate: r.bandwidth })));
@@ -797,7 +803,7 @@ export function startPlayback(
       for (const [event, handler] of Object.entries(listeners)) media.removeEventListener(event, handler);
       if (hls) hls.destroy();
       hls = null;
-      if (dash) dash.destroy();
+      if (dash) safeCall(() => dash.destroy());
       dash = null;
       if (mpegts) destroyMpegts(mpegts);
       mpegts = null;
