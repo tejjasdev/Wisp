@@ -14,7 +14,7 @@ npm run build        # production build in dist/
 npm run check:size   # run after a build: shell size budget and precache check
 ```
 
-Please run test, build and check:size before opening a pull request. They are the checks a CI workflow would run.
+CI runs the same three commands (test, build, check:size) on every push and pull request.
 
 ## Where things live
 
