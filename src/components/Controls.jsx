@@ -3,6 +3,7 @@ import { active, activeVersion } from '../playback.js';
 import { activeLevel, levels, quality, statsOpen } from '../state.js';
 import { pipSupported, setVolume, toggleFullscreen, toggleMute, togglePip, togglePlay } from '../playerActions.js';
 import { FullscreenIcon, PauseIcon, PipIcon, PlayIcon, StatsIcon, VolumeIcon } from './icons.jsx';
+import { CastButton, TracksMenu } from './TracksMenu.jsx';
 
 const formatTime = (seconds) => {
   const s = Math.max(0, Math.floor(seconds));
@@ -99,10 +100,12 @@ export function Controls({ state, audioMode }) {
           <option value="high">High ({Math.max(...videoLevels.map((l) => l.height))}p)</option>
         </select>
       )}
+      {!audioMode && <TracksMenu />}
       <button type="button" class="ctl" aria-pressed={statsOpen.value} onClick={() => (statsOpen.value = !statsOpen.value)}
         aria-label="Stream stats" title="Stream stats (I)">
         <StatsIcon />
       </button>
+      <CastButton />
       {!audioMode && pipSupported() && (
         <button type="button" class="ctl" onClick={togglePip} aria-label="Picture-in-picture" title="Picture-in-picture (P)">
           <PipIcon />

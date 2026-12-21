@@ -70,3 +70,13 @@ export const RadioIcon = () => (
 export const GuideIcon = () => (
   <Svg><rect x="3.5" y="4.5" width="17" height="15" rx="1.5" /><path d="M3.5 9h17M9 9v10.5" /></Svg>
 );
+export const SubtitlesIcon = () => (
+  <Svg><rect x="3" y="5" width="18" height="14" rx="2" /><path d="M7 11h4M13 11h4M7 15h2M11 15h6" /></Svg>
+);
+export const CastIcon = () => (
+  <Svg>
+    <path d="M4 8V6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3" />
+    <path d="M3 12a9 9 0 0 1 9 9M3 16a5 5 0 0 1 5 5" />
+    <circle cx="3.6" cy="20.4" r="0.9" fill="currentColor" stroke="none" />
+  </Svg>
+);

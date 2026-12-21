@@ -7,6 +7,8 @@
 
 import { networkHints } from './network.js';
 import { guessUrlType, isMixedContent, upgradeUrl } from './source.js';
+import { subtitleFromText } from './subtitles.js';
+import { addSubtitleTrack, listTracks, selectAudio, selectText } from './tracks.js';
 // The ESM build of hls.js (what bundlers pick) doesn't inline its transmuxer
 // worker: without `workerPath`, transmuxing silently runs on the main thread.
 // This ships the matching worker as a same-origin asset.
@@ -17,6 +19,7 @@ const CHAIN_TIMEOUT_MS = 30000; // everything together, before "unavailable" is 
 const STALL_TIMEOUT_MS = 20000; // stuck buffering mid-playback for this long → try the next option
 const MAX_RECOVERIES = 2;
 const MAX_SOURCES = 4;
+const MAX_SUBTITLE_BYTES = 2 * 1024 * 1024; // a feature film's SRT is about 100 kB
 
 let hlsPromise;
 export function loadHls() {
@@ -300,6 +303,7 @@ export function startPlayback(
   let Hls = null;
   let dash = null;
   let mpegts = null;
+  const addedTracks = []; // <track> elements from subtitle files the user added
   let destroyed = false;
   let started = false;
   let failed = false;
@@ -554,6 +558,24 @@ export function startPlayback(
     next(message);
   }
 
+  // dash.js manages alternate audio itself. Present it in hls.js's shape so
+  // tracks.js can list and switch both the same way.
+  function dashAudio() {
+    if (!dash) return null;
+    const tracks = safeCall(() => dash.getTracksFor('audio')) || [];
+    const same = (a, b) => Boolean(a && b) && a.id === b.id && a.index === b.index;
+    return {
+      audioTracks: tracks.map((track) => ({ name: track.labels?.[0]?.text, lang: track.lang })),
+      get audioTrack() {
+        const current = safeCall(() => dash.getCurrentTrackFor('audio'));
+        return tracks.findIndex((track) => same(track, current));
+      },
+      set audioTrack(index) {
+        dash.setCurrentTrack(tracks[index]);
+      },
+    };
+  }
+
   function dashRepresentations() {
     try {
       return dash?.getRepresentationsByType('video') || [];
@@ -710,6 +732,25 @@ export function startPlayback(
       } else if (on) media.pause();
       else attemptPlay();
     },
+    /** `{ audio: Track[], text: Track[] }` for the stream that is playing now. */
+    getTracks() {
+      return listTracks(media, hls || dashAudio());
+    },
+    setAudioTrack(id) {
+      selectAudio(media, hls || dashAudio(), id);
+    },
+    /** A subtitle track id from getTracks(), or 'off'. */
+    setTextTrack(id) {
+      selectText(media, id);
+    },
+    /** Shows a .srt or .vtt file the user picked. Rejects with a readable message if it can't be used. */
+    async addSubtitle(file) {
+      if (file.size > MAX_SUBTITLE_BYTES) throw new Error('This subtitle file is too large (over 2 MB).');
+      const { vtt, label } = subtitleFromText(await file.text(), file.name);
+      const url = URL.createObjectURL(new Blob([vtt], { type: 'text/vtt' }));
+      addedTracks.push(addSubtitleTrack(media, { url, label }));
+      return label;
+    },
     getStats() {
       const level = hls && hls.currentLevel >= 0 ? hls.levels[hls.currentLevel] : null;
       const quality = media.getVideoPlaybackQuality?.();
@@ -736,6 +777,11 @@ export function startPlayback(
     },
     destroy() {
       destroyed = true;
+      for (const element of addedTracks) {
+        URL.revokeObjectURL(element.src);
+        element.remove();
+      }
+      addedTracks.length = 0;
       clearAttemptTimers();
       clearTimeout(chainTimer);
       for (const [event, handler] of Object.entries(listeners)) media.removeEventListener(event, handler);
