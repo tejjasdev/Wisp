@@ -77,9 +77,9 @@ export function sniffBytes(bytes, contentType = '') {
 
   const text = new TextDecoder().decode(bytes.subarray(0, 1024)).replace(/^\uFEFF/, '').trimStart();
   if (text.startsWith('#EXTM3U') || text.startsWith('#EXTINF')) return 'm3u';
+  if (/^<(!doctype html|html|head|body)/i.test(text)) return 'html';
   // An MPEG-DASH manifest is XML whose root element is <MPD>, maybe after a prolog or comments.
   if (text.includes('<MPD')) return 'dash';
-  if (/^<(!doctype html|html|head|body)/i.test(text)) return 'html';
 
   if (type.includes('mpegurl')) return 'm3u';
   if (type.includes('dash+xml')) return 'dash';

@@ -152,3 +152,10 @@ describe('DASH and MPEG-TS detection', () => {
     await expect(inspectUrl('https://a.example/manifest.mpd')).resolves.toMatchObject({ type: 'dash' });
   });
 });
+
+describe('DASH detection and web pages', () => {
+  it('a web page that merely mentions <MPD> is still a web page', () => {
+    const page = new TextEncoder().encode('<!DOCTYPE html><html><body>An <MPD> manifest describes a stream.</body></html>');
+    expect(sniffBytes(page)).toBe('html');
+  });
+});
